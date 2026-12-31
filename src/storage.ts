@@ -1,60 +1,54 @@
-import { throwIfError } from './errors';
-
-interface HttpContext {
-  baseUrl: string;
-  apiKey: string;
-}
+import { Context, projectPath, request } from './http';
 
 export interface StorageFile {
+  /** The object key inside the bucket. */
   key: string;
   size: number;
   lastModified: string;
+  /** A signed download URL, valid for one hour. */
   url: string;
 }
 
+/**
+ * Files are stored per project. Bucket names are 1 to 63 characters of
+ * lowercase letters, digits, "-" and "_", starting with a letter or digit.
+ */
 export class Storage {
-  constructor(private ctx: HttpContext) {}
+  constructor(private ctx: Context) {}
 
+  private bucketPath(bucket: string, suffix = ''): string {
+    return projectPath(this.ctx, `/storage/${encodeURIComponent(bucket)}${suffix}`);
+  }
+
+  /**
+   * Uploads a file (50 MB at most). The server stores it under a new
+   * unique key, which is returned; keep it to download or delete the file.
+   */
   async upload(bucket: string, file: Blob, filename?: string): Promise<{ key: string; bucket: string }> {
     const form = new FormData();
-    form.append('file', file, filename);
-    const res = await fetch(`${this.ctx.baseUrl}/api/storage/${bucket}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}` },
-      body: form
-    });
-    const body = await throwIfError(res);
+    if (filename !== undefined) form.append('file', file, filename);
+    else form.append('file', file);
+    const body = await request(this.ctx, 'POST', this.bucketPath(bucket), { form });
     return body.file;
   }
 
   async list(bucket: string): Promise<StorageFile[]> {
-    const res = await fetch(`${this.ctx.baseUrl}/api/storage/${bucket}`, {
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}` }
-    });
-    const body = await throwIfError(res);
+    const body = await request(this.ctx, 'GET', this.bucketPath(bucket));
     return body.files;
   }
 
-  /**
-   * `key` must be the exact stored key returned by upload()/list() —
-   * the backend auto-generates a unique filename on upload, so this is
-   * usually NOT the same string as the original file name you uploaded.
-   */
   async remove(bucket: string, key: string): Promise<{ ok: boolean }> {
-    const res = await fetch(`${this.ctx.baseUrl}/api/storage/${bucket}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key })
-    });
-    return throwIfError(res);
+    return request(this.ctx, 'DELETE', this.bucketPath(bucket), { body: { key } });
   }
 
-  /** Returns a time-limited signed URL (not a permanently public one — see README). */
-  async getPublicUrl(bucket: string, key: string): Promise<string> {
-    const res = await fetch(`${this.ctx.baseUrl}/api/storage/${bucket}/url?key=${encodeURIComponent(key)}`, {
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}` }
-    });
-    const body = await throwIfError(res);
+  /** Returns a signed download URL, valid for one hour. */
+  async getSignedUrl(bucket: string, key: string): Promise<string> {
+    const body = await request(this.ctx, 'GET', this.bucketPath(bucket, '/url'), { query: { key } });
     return body.url;
+  }
+
+  /** @deprecated Use getSignedUrl. The URL is signed and expires; it is not public. */
+  async getPublicUrl(bucket: string, key: string): Promise<string> {
+    return this.getSignedUrl(bucket, key);
   }
 }

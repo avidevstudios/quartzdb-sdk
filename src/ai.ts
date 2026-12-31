@@ -1,32 +1,26 @@
-import { throwIfError } from './errors';
+import { Context, projectPath, request } from './http';
+import type { Row } from './types';
 
-interface HttpContext {
-  baseUrl: string;
-  apiKey: string;
-  projectId: string | number;
-}
-
-export interface AiQueryResult<T = any> {
+export interface AiQueryResult<T extends Row = Row> {
   question: string;
+  /** "rule-based", or "ai" when the server's optional model provider produced the query. */
+  engine: 'rule-based' | 'ai';
   sql: string;
+  params: unknown[];
   rows: T[];
+  truncated: boolean;
 }
 
 export class Ai {
-  constructor(private ctx: HttpContext) {}
+  constructor(private ctx: Context) {}
 
   /**
-   * Natural-language query against ONE table's data. Note this takes a
-   * table name — the backend's AI query engine is table-scoped (a
-   * deterministic rule-based NL→SQL compiler, not a general-purpose
-   * cross-table LLM router).
+   * Answers a plain-English question about one table, for example
+   * "show rows where priority is greater than 40 and status is done".
+   * The query is always a read-only SELECT on that table. Unknown columns
+   * and conditions the server cannot understand reject with status 400.
    */
-  async query<T = any>(table: string, question: string): Promise<AiQueryResult<T>> {
-    const res = await fetch(`${this.ctx.baseUrl}/api/projects/${this.ctx.projectId}/tables/${table}/ask`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question })
-    });
-    return throwIfError(res);
+  async query<T extends Row = Row>(table: string, question: string): Promise<AiQueryResult<T>> {
+    return request(this.ctx, 'POST', projectPath(this.ctx, `/tables/${encodeURIComponent(table)}/ask`), { body: { question } });
   }
 }

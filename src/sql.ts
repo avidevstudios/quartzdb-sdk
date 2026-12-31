@@ -1,25 +1,23 @@
-import { throwIfError } from './errors';
+import { Context, projectPath, request } from './http';
+import type { Row } from './types';
 
-interface HttpContext {
-  baseUrl: string;
-  apiKey: string;
-  projectId: string | number;
+export interface SqlResult<T extends Row = Row> {
+  rows: T[];
+  rowCount: number | null;
+  /** True when more than 1000 rows matched; only the first 1000 are returned. */
+  truncated: boolean;
+  /** Present after CREATE, ALTER or DROP TABLE: how the table list changed. */
+  registry?: { added: string[]; updated: string[]; removed: string[]; skipped: string[] };
 }
 
 export class Sql {
-  constructor(private ctx: HttpContext) {}
+  constructor(private ctx: Context) {}
 
   /**
-   * Raw parameterized SQL against your own project database. Always
-   * pass values via `params` ($1, $2, ...) — never string-interpolate
-   * user input into `sql` yourself.
+   * Runs one SQL statement against the project database. Pass values in
+   * `params` ($1, $2, ...) rather than putting them into the SQL text.
    */
-  async query<T = any>(sql: string, params: any[] = []): Promise<{ rows: T[]; rowCount: number }> {
-    const res = await fetch(`${this.ctx.baseUrl}/api/projects/${this.ctx.projectId}/sql`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sql, params })
-    });
-    return throwIfError(res);
+  async query<T extends Row = Row>(sql: string, params: unknown[] = []): Promise<SqlResult<T>> {
+    return request(this.ctx, 'POST', projectPath(this.ctx, '/sql'), { body: { sql, params } });
   }
 }

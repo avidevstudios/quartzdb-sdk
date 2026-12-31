@@ -1,14 +1,16 @@
 {
   "name": "@quartzdb/sdk",
-  "version": "0.1.1",
-  "description": "Official TypeScript SDK for Quartz — query data, manage storage, send emails, and use AI, all with type safety.",
-  "main": "dist/index.js",
-  "module": "dist/index.mjs",
-  "types": "dist/index.d.ts",
-  "files": [
-    "dist"
-  ],
+  "version": "0.2.0",
+  "description": "TypeScript SDK for Quartz: query tables, store files, send email, ask questions in plain English, run SQL and subscribe to realtime changes.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/avidevstudios/quartzdb-sdk.git"
+  },
+  "homepage": "https://github.com/avidevstudios/quartzdb-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/avidevstudios/quartzdb-sdk/issues"
+  },
   "keywords": [
     "quartz",
     "database",
@@ -17,29 +19,46 @@
     "postgres",
     "storage",
     "email",
-    "ai",
     "sql",
     "typescript",
-    "sdk"
+    "sdk",
+    "realtime"
   ],
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "build": "tsup src/index.ts --format cjs,esm --dts",
+    "build": "tsup src/index.ts --format cjs,esm --dts --clean",
     "dev": "tsup src/index.ts --format cjs,esm --dts --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "devDependencies": {
-    "tsup": "^8.0.0",
-    "typescript": "^5.4.0"
+    "tsup": "9.0.0",
+    "typescript": "6.0.3"
   },
   "publishConfig": {
     "access": "public"
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/aviwebstudios-stack/quartzdb-sdk.git"
-  },
-  "homepage": "https://github.com/aviwebstudios-stack/quartzdb-sdk#readme",
-  "bugs": {
-    "url": "https://github.com/aviwebstudios-stack/quartzdb-sdk/issues"
   }
 }

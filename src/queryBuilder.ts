@@ -1,42 +1,33 @@
-import { throwIfError, QuartzError } from './errors';
-import type { InsertResult } from './types';
-
-interface HttpContext {
-  baseUrl: string;
-  apiKey: string;
-  projectId: string | number;
-  timeout: number;
-}
+import { QuartzError } from './errors';
+import { Context, projectPath, request } from './http';
+import type { Row } from './types';
 
 /**
- * A lazy, chainable query builder. Nothing hits the network until you
- * `await` it (or call .then() explicitly) — it implements PromiseLike
- * so `await db.from('users').select().where(...).limit(10)` works
- * without a trailing `.execute()`.
- *
- * Backend reality check (so this class doesn't overpromise):
- *   - select/where/orderBy/limit map to real server-side SQL filtering
- *     (see the rows GET endpoint) — these are NOT client-side filters.
- *   - update/delete currently require the where clause to include `id`,
- *     because the backend only exposes single-row update/delete by id
- *     (no bulk-update endpoint yet). Calling .update()/.delete() without
- *     an id in .where() throws a QuartzError explaining this.
+ * A chainable query on one table. Nothing is sent until the builder is
+ * awaited, so `await db.from('tasks').select('id', 'title').where({ done: false }).limit(10)`
+ * runs a single request. Filtering, ordering, limits and column selection
+ * all happen on the server.
  */
-export class QueryBuilder<T = any> implements PromiseLike<T[]> {
-  private _where: Record<string, any> = {};
+export class QueryBuilder<T extends Row = Row> implements PromiseLike<T[]> {
+  private _columns: string[] = [];
+  private _where: Record<string, unknown> = {};
   private _orderBy?: { column: string; dir: 'asc' | 'desc' };
   private _limit?: number;
 
-  constructor(private ctx: HttpContext, private table: string) {}
+  constructor(private ctx: Context, private table: string) {}
 
-  select(..._columns: string[]): this {
-    // Column selection isn't implemented server-side yet (the backend
-    // always returns full rows) — accepted here for API familiarity and
-    // forward-compatibility, but currently a no-op. Documented in README.
+  private rowsPath(suffix = ''): string {
+    return projectPath(this.ctx, `/tables/${encodeURIComponent(this.table)}/rows${suffix}`);
+  }
+
+  /** Return only these columns. With no arguments, every column is returned. */
+  select(...columns: string[]): this {
+    this._columns = columns;
     return this;
   }
 
-  where(conditions: Record<string, any>): this {
+  /** Equality filters, combined with AND: `{ status: 'open', done: false }`. */
+  where(conditions: Record<string, unknown>): this {
     Object.assign(this._where, conditions);
     return this;
   }
@@ -46,27 +37,22 @@ export class QueryBuilder<T = any> implements PromiseLike<T[]> {
     return this;
   }
 
+  /** At most 500. The server returns 200 rows when no limit is set. */
   limit(n: number): this {
     this._limit = n;
     return this;
   }
 
-  private buildUrl(): string {
-    const url = new URL(`${this.ctx.baseUrl}/api/projects/${this.ctx.projectId}/tables/${this.table}/rows`);
-    if (Object.keys(this._where).length) url.searchParams.set('where', JSON.stringify(this._where));
-    if (this._orderBy) {
-      url.searchParams.set('orderBy', this._orderBy.column);
-      url.searchParams.set('dir', this._orderBy.dir);
-    }
-    if (this._limit) url.searchParams.set('limit', String(this._limit));
-    return url.toString();
-  }
-
   private async execSelect(): Promise<T[]> {
-    const res = await fetch(this.buildUrl(), {
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}` }
+    const body = await request(this.ctx, 'GET', this.rowsPath(), {
+      query: {
+        select: this._columns.length ? this._columns.join(',') : undefined,
+        where: Object.keys(this._where).length ? JSON.stringify(this._where) : undefined,
+        orderBy: this._orderBy?.column,
+        dir: this._orderBy?.dir,
+        limit: this._limit !== undefined ? String(this._limit) : undefined
+      }
     });
-    const body = await throwIfError(res);
     return body.rows;
   }
 
@@ -77,43 +63,34 @@ export class QueryBuilder<T = any> implements PromiseLike<T[]> {
     return this.execSelect().then(onfulfilled, onrejected);
   }
 
-  async insert(data: Record<string, any>): Promise<InsertResult<T>> {
-    const res = await fetch(`${this.ctx.baseUrl}/api/projects/${this.ctx.projectId}/tables/${this.table}/rows`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    return throwIfError(res);
+  /** Fetches one row by its id. Rejects with status 404 if it does not exist. */
+  async getById(id: number | string): Promise<T> {
+    const body = await request(this.ctx, 'GET', this.rowsPath(`/${encodeURIComponent(String(id))}`));
+    return body.row;
   }
 
-  async update(data: Record<string, any>): Promise<InsertResult<T>> {
+  /** Inserts one row and returns it, including id and created_at. */
+  async insert(data: Partial<T>): Promise<T> {
+    const body = await request(this.ctx, 'POST', this.rowsPath(), { body: data });
+    return body.row;
+  }
+
+  private requireId(action: string): string {
     const id = this._where.id;
-    if (id === undefined) {
-      throw new QuartzError(
-        'update() currently requires .where({ id }) — the backend only supports single-row updates by id, not bulk conditional updates yet.',
-        400
-      );
+    if (id === undefined || id === null) {
+      throw new QuartzError(`${action}() needs .where({ id }): rows are updated and deleted one at a time, by id.`, 0, 'id_required');
     }
-    const res = await fetch(`${this.ctx.baseUrl}/api/projects/${this.ctx.projectId}/tables/${this.table}/rows/${id}`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    return throwIfError(res);
+    return encodeURIComponent(String(id));
   }
 
+  /** Updates the row matched by `.where({ id })` and returns it. */
+  async update(data: Partial<T>): Promise<T> {
+    const body = await request(this.ctx, 'PATCH', this.rowsPath(`/${this.requireId('update')}`), { body: data });
+    return body.row;
+  }
+
+  /** Deletes the row matched by `.where({ id })`. */
   async delete(): Promise<{ ok: boolean }> {
-    const id = this._where.id;
-    if (id === undefined) {
-      throw new QuartzError(
-        'delete() currently requires .where({ id }) — the backend only supports single-row deletes by id, not bulk conditional deletes yet.',
-        400
-      );
-    }
-    const res = await fetch(`${this.ctx.baseUrl}/api/projects/${this.ctx.projectId}/tables/${this.table}/rows/${id}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${this.ctx.apiKey}` }
-    });
-    return throwIfError(res);
+    return request(this.ctx, 'DELETE', this.rowsPath(`/${this.requireId('delete')}`));
   }
 }
