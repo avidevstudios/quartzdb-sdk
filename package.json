@@ -1,7 +1,7 @@
 {
   "name": "@quartzdb/sdk",
   "version": "0.2.0",
-  "description": "TypeScript SDK for Quartz: query tables, store files, send email, ask questions in plain English, run SQL and subscribe to realtime changes.",
+  "description": "TypeScript SDK for QuartzDB: query tables, store files, send email, ask questions in plain English, run SQL and subscribe to realtime changes.",
   "license": "MIT",
   "repository": {
     "type": "git",

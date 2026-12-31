@@ -97,23 +97,45 @@ array of rows.
 | Method | Description |
 | --- | --- |
 | `.select(...columns)` | Return only these columns. Default: all columns. |
-| `.where(conditions)` | Equality filters joined with AND, for example `{ status: 'open' }`. |
+| `.where(conditions)` | Equality filters joined with AND, for example `{ status: 'open' }`. An array matches any of its values: `{ id: [3, 4] }`. |
 | `.orderBy(column, dir)` | Sort by a column, `'asc'` (default) or `'desc'`. Without it, rows are newest first. |
 | `.limit(n)` | Return at most `n` rows (up to 500; default 200). |
 | `.getById(id)` | Resolve to one row. Rejects with status 404 if it does not exist. |
 | `.insert(data)` | Insert one row and resolve to it, including `id` and `created_at`. |
-| `.where({ id }).update(data)` | Update one row by id and resolve to it. |
-| `.where({ id }).delete()` | Delete one row by id. Resolves to `{ ok: true }`. |
+| `.where({ id }).update(data)` | Update one row by id and resolve to it. Rejects with 404 if it does not exist. |
+| `.where(filter).update(data)` | Update every row that matches any other filter. Resolves to `{ updated }`. |
+| `.where(filter).delete()` | Delete the matching rows. Resolves to `{ ok: true, deleted }`. |
 
 Unknown columns in `select`, `where` or `orderBy` reject with status 400.
-`update()` and `delete()` work on one row at a time and need `id` in
-`where()`.
 
 ```ts
 const row = await db.from('tasks').getById(42);
-await db.from('tasks').where({ id: 42 }).update({ done: true });
-await db.from('tasks').where({ id: 42 }).delete();
+await db.from('tasks').where({ id: 42 }).update({ done: true }); // the row
+await db.from('tasks').where({ id: 42 }).delete(); // { ok: true, deleted: 1 }
 ```
+
+### Bulk update and delete
+
+`update()` and `delete()` accept any filter. A filter that is exactly
+`{ id: <one value> }` changes that one row; anything else is a bulk change
+that resolves to a count:
+
+```ts
+const { updated } = await db.from('tasks').where({ status: 'open', owner: 'alex' }).update({ status: 'archived' });
+const { deleted } = await db.from('tasks').where({ id: [12, 13, 14] }).delete();
+```
+
+- A filter is required. `db.from('tasks').delete()` rejects with code
+  `filter_required` without sending a request, so a whole table cannot be
+  wiped by accident. To change every row on purpose, use
+  `db.sql.query()`.
+- One request changes at most 1000 rows (`BULK_MAX_ROWS` on the server).
+  A filter that matches more is refused with status 400 and code
+  `too_many_rows`; `err.details` has `matched` and `limit`. Nothing is
+  changed in that case.
+- Realtime subscribers get one event per changed row.
+- In TypeScript, `update()` is typed as the row for `.where({ id })` and as
+  `{ updated: number }` for other filters.
 
 ### Storage: `db.storage`
 
@@ -207,7 +229,7 @@ Each event has this shape:
 ```ts
 interface RealtimeEvent<T> {
   table: string;
-  operation: 'INSERT' | 'UPDATE' | 'DELETE';
+  operation: 'INSERT' | 'UPDATE' | 'DELETE' | 'RESYNC';
   id: number | string | null;
   row?: T;            // the row after the change (before it, for DELETE)
   rowOmitted?: boolean;
@@ -224,7 +246,11 @@ Options:
 | --- | --- |
 | `fetchOmittedRows` | Fetch rows the server left out. Default `true`. For DELETE events the row cannot be fetched. |
 | `onError(error)` | Called if fetching an omitted row fails. The event is still delivered, without `row`. |
-| `onClose(closeCode, reason)` | Called if the connection closes after it was established, other than through `unsubscribe()`. |
+| `onClose(closeCode, reason)` | Called once when the subscription ends for good after it was established: a close code that is not retried, or a drop with `reconnect: false`. Not called after `unsubscribe()`. |
+| `onStatus(status)` | Called when the status changes: `connecting`, `live`, `reconnecting` or `closed`. |
+| `reconnect` | `true` (default), `false`, or `{ minDelayMs, maxDelayMs }` (default 1000 and 30000). See [Reconnecting](#reconnecting). |
+
+The subscription has `unsubscribe()`, `closed` and `status`.
 
 ## Realtime example
 
@@ -235,13 +261,54 @@ const subscription = await db.realtime.subscribe(
     console.log(event.operation, event.id, event.row);
   },
   {
-    onClose: (code, reason) => console.log('closed', code, reason)
+    onStatus: (status) => console.log('realtime', status),
+    onClose: (code, reason) => console.log('closed for good', code, reason)
   }
 );
 
 // Later:
 subscription.unsubscribe();
 ```
+
+### Reconnecting
+
+If the connection drops after the subscription was established (network
+loss, a server restart), the SDK reconnects on its own. It waits 1 s
+before the first retry and doubles the wait after each failed attempt, up
+to 30 s, varying each wait by up to 25% so that many clients do not
+retry at the same moment. Each retry authenticates again and subscribes
+again, and the wait goes back to 1 s once a retry succeeds.
+
+The status goes through `connecting`, `live`, `reconnecting` and `closed`.
+Read it from `subscription.status`, or follow it with `onStatus`.
+
+Realtime uses Postgres LISTEN/NOTIFY, which has no replay: changes made
+while the connection was down are not sent later. So after a successful
+reconnect the SDK delivers one event with `operation: 'RESYNC'` (no row,
+`id: null`). Refetch whatever you show when you get it:
+
+```ts
+await db.realtime.subscribe('tasks', async (event) => {
+  if (event.operation === 'RESYNC') {
+    tasks = await db.from('tasks').limit(100);
+    return;
+  }
+  applyChange(event);
+});
+```
+
+It does not reconnect:
+
+- after `unsubscribe()`, also while it is waiting to retry;
+- when the server closes with 4001 (not authenticated, or the key was
+  revoked), 4003 (not your project), 4004 (unknown table), 4400 (bad
+  request) or 4410 (project deleted). The status becomes `closed` and
+  `onClose` is called with the code.
+
+Options: `reconnect: false` ends the subscription on the first drop and
+calls `onClose`; `reconnect: { minDelayMs, maxDelayMs }` changes the
+delays. If the very first connection fails, `subscribe()` rejects instead
+of retrying.
 
 On Node.js 22 and later and in browsers, the global `WebSocket` is used.
 On Node.js 18 and 20, install `ws` and pass it in:
@@ -274,7 +341,7 @@ Every failed call rejects with a `QuartzError`:
 | --- | --- |
 | `message` | What went wrong. |
 | `status` | The HTTP status, or `0` when no response was received. |
-| `code` | A short reason when known: a Postgres SQLSTATE such as `23505`, or `timeout`, `network_error`, `session_required`, `id_required`, `realtime_closed`, `websocket_unavailable`, `invalid_config`. |
+| `code` | A short reason when known: a Postgres SQLSTATE such as `23505`, or `timeout`, `network_error`, `session_required`, `filter_required`, `too_many_rows`, `realtime_closed`, `websocket_unavailable`, `invalid_config`. |
 | `retryAfter` | Seconds to wait, for 429 responses. |
 | `closeCode` | The WebSocket close code, for realtime errors. |
 | `details` | Any extra fields the server sent. |
@@ -297,8 +364,8 @@ try {
 
 These limits are set by the QuartzDB server:
 
-- `update()` and `delete()` change one row at a time, by id. Use
-  `db.sql.query()` for changes to many rows.
+- Bulk `update()` and `delete()` change at most 1000 rows per request
+  and need a filter.
 - Row filters are equality only. Use `db.ai.query()` or `db.sql.query()`
   for other comparisons.
 - A row list returns at most 500 rows; SQL results at most 1000 rows. SQL
@@ -309,8 +376,8 @@ These limits are set by the QuartzDB server:
 - Realtime events include the row only when it is under 7 KB. Tables
   without an `id` column send events without an id, and their rows cannot
   be fetched by id.
-- Realtime connections do not reconnect automatically. Use `onClose` to
-  subscribe again if you need to.
+- Realtime has no replay. After a reconnect you get a `RESYNC` event
+  and should refetch.
 
 ## Development
 

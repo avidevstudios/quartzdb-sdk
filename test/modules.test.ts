@@ -34,7 +34,7 @@ describe('query builder', () => {
     expect(await db.from('tasks').insert({ title: 'x' })).toEqual({ id: 5, title: 'x' });
     expect(await db.from('tasks').getById(5)).toEqual({ id: 5, title: 'x' });
     expect(await db.from('tasks').where({ id: 5 }).update({ title: 'y' })).toEqual({ id: 5, title: 'y' });
-    expect(await db.from('tasks').where({ id: 5 }).delete()).toEqual({ ok: true });
+    expect(await db.from('tasks').where({ id: 5 }).delete()).toEqual({ ok: true, deleted: 1 });
     expect(calls.map(c => `${c.method} ${c.url.pathname}`)).toEqual([
       'POST /api/projects/7/tables/tasks/rows',
       'GET /api/projects/7/tables/tasks/rows/5',
@@ -45,11 +45,41 @@ describe('query builder', () => {
     expect(calls[2].body).toEqual({ title: 'y' });
   });
 
-  it('update and delete need where({ id })', async () => {
+  it('update and delete refuse an empty filter without sending a request', async () => {
     const { db, calls } = client();
-    await expect(db.from('tasks').where({ done: true }).update({ done: false })).rejects.toMatchObject({ code: 'id_required' });
-    await expect(db.from('tasks').delete()).rejects.toMatchObject({ code: 'id_required' });
+    await expect(db.from('tasks').update({ done: false })).rejects.toMatchObject({ code: 'filter_required' });
+    await expect(db.from('tasks').delete()).rejects.toMatchObject({ code: 'filter_required' });
+    await expect(db.from('tasks').where({}).delete()).rejects.toMatchObject({ code: 'filter_required' });
     expect(calls).toHaveLength(0);
+  });
+
+  it('bulk update sends where and values to the rows endpoint and resolves to the count', async () => {
+    const { db, calls } = client([{ body: { updated: 3 } }]);
+    const result = await db.from('tasks').where({ done: true }).where({ owner: 'alex' }).update({ archived: true });
+    expect(result).toEqual({ updated: 3 });
+    expect(calls[0].method).toBe('PATCH');
+    expect(calls[0].url.pathname).toBe('/api/projects/7/tables/tasks/rows');
+    expect(calls[0].body).toEqual({ where: { done: true, owner: 'alex' }, values: { archived: true } });
+  });
+
+  it('a filter with id and other columns, or a list of ids, is a bulk change', async () => {
+    const { db, calls } = client([{ body: { updated: 0 } }, { body: { deleted: 2 } }]);
+    expect(await db.from('tasks').where({ id: 5, done: false }).update({ done: true })).toEqual({ updated: 0 });
+    expect(await db.from('tasks').where({ id: [5, 6] }).delete()).toEqual({ ok: true, deleted: 2 });
+    expect(calls.map(c => `${c.method} ${c.url.pathname}`)).toEqual([
+      'PATCH /api/projects/7/tables/tasks/rows',
+      'DELETE /api/projects/7/tables/tasks/rows'
+    ]);
+    expect(calls[1].body).toEqual({ where: { id: [5, 6] } });
+  });
+
+  it('bulk errors such as the row cap reject with the server message', async () => {
+    const { db } = client([{ status: 400, body: { error: 'This filter matches 1500 rows', code: 'too_many_rows', matched: 1500, limit: 1000 } }]);
+    await expect(db.from('tasks').where({ done: false }).delete()).rejects.toMatchObject({
+      status: 400,
+      code: 'too_many_rows',
+      message: 'This filter matches 1500 rows'
+    });
   });
 
   it('encodes table names and ids', async () => {
