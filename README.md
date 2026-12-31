@@ -1,9 +1,11 @@
 # @quartzdb/sdk
 
-The TypeScript SDK for [Quartz](https://github.com/avidevstudios/quartz-app),
-a self-hosted Postgres backend. Each Quartz project has its own Postgres
+[![CI](https://github.com/avidevstudios/quartzdb-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/avidevstudios/quartzdb-sdk/actions/workflows/ci.yml)
+
+The TypeScript SDK for [QuartzDB](https://github.com/avidevstudios/quartz-app),
+a self-hosted Postgres backend. Each QuartzDB project has its own Postgres
 database, file storage, email sending, plain-English queries and realtime
-change events. This package wraps the Quartz HTTP and WebSocket APIs with
+change events. This package wraps the QuartzDB HTTP and WebSocket APIs with
 typed methods.
 
 It works in Node.js 18 or later and in modern browsers.
@@ -16,7 +18,7 @@ npm install @quartzdb/sdk
 
 ## Quick start
 
-Create a project and an API key in the Quartz dashboard, then:
+Create a project and an API key in the QuartzDB dashboard, then:
 
 ```ts
 import { Quartz } from '@quartzdb/sdk';
@@ -72,7 +74,7 @@ token is needed for same-origin requests.
 
 | Option | Type | Description |
 | --- | --- | --- |
-| `baseUrl` | `string` | Your Quartz server, for example `http://localhost:3000`. Required. |
+| `baseUrl` | `string` | Your QuartzDB server, for example `http://localhost:3000`. Required. |
 | `projectId` | `number \| string` | The project to work with. Required. |
 | `apiKey` | `string` | A project API key (`sk_live_...`). |
 | `sessionToken` | `string` | A session token from `Quartz.login()`. |
@@ -293,7 +295,7 @@ try {
 
 ## Limits
 
-These limits are set by the Quartz server:
+These limits are set by the QuartzDB server:
 
 - `update()` and `delete()` change one row at a time, by id. Use
   `db.sql.query()` for changes to many rows.
@@ -316,10 +318,14 @@ These limits are set by the Quartz server:
 npm install
 npm run typecheck
 npm run build
+npm test
 ```
 
 `npm run build` writes CommonJS and ES module builds with type
-declarations to `dist/`.
+declarations to `dist/`. `npm test` runs the unit tests in `test/` with a
+mocked `fetch` and WebSocket, so no server is needed. The QuartzDB server
+repository runs the built SDK against a real server in its integration
+tests.
 
 ## License
 

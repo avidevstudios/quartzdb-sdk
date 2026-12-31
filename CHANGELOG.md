@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-This release matches the current Quartz server. Storage, email and some
+This release matches the current QuartzDB server. Storage, email and some
 return values changed; see "Breaking changes" before upgrading from 0.1.x.
 
 ### Breaking changes
